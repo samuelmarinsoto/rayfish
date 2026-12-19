@@ -334,6 +334,11 @@ pub(crate) async fn install_and_start_service(hostname: Option<String>) -> Resul
         !rayfish::update::running_in_macos_app_bundle(),
         "{MACOS_APP_SERVICE_HINT}"
     );
+    // OpenBSD (and any other platform without a service manager) stops here:
+    // `ray up` reports it and points at the rc.d script, so nothing below runs
+    // and `hostname` would be unused on the way out.
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let _ = hostname;
     // The Windows counterpart of the `geteuid() != 0` precheck in `cmd_up`, kept
     // here because every caller reaches the SCM through this function. Without
     // it the failure surfaces as a raw access-denied from `OpenSCManager`, which
@@ -389,6 +394,8 @@ pub(crate) async fn install_and_start_service(hostname: Option<String>) -> Resul
     }
 
     // Wait for the freshly started daemon to accept IPC, then activate the VPN.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
     let spinner = progress::spinner("starting service…");
     let daemon = wait_for_daemon(DAEMON_REACHABLE_TIMEOUT).await;
     spinner.finish_and_clear();
@@ -436,11 +443,13 @@ pub(crate) async fn install_and_start_service(hostname: Option<String>) -> Resul
             std::process::exit(1);
         }
     }
+    }
 }
 
 /// When the service is (re)installed under `sudo`, grant the invoking user
 /// (`$SUDO_USER`) operator access so subsequent `ray` commands work without
 /// root. Best-effort: silent if there is no `$SUDO_USER` or the daemon refuses.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) async fn grant_operator_to_invoking_user() {
     let Ok(user) = std::env::var("SUDO_USER") else {
         return;
