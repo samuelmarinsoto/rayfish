@@ -247,6 +247,19 @@ impl DnsService {
             // one has to cancel the other.
             tokio::spawn(Arc::clone(self).run_upstream_refresh(rt));
         }
+
+        // OpenBSD: resolvd puts its frontend-learned nameserver back on top of
+        // the file we own, and the resolver stops at the first answer, so that
+        // silently ends system-wide `.ray` resolution. Nothing can outrank it
+        // while it runs; watch and say so instead of fighting.
+        #[cfg(target_os = "openbsd")]
+        {
+            let rt = CancellationToken::new();
+            if let Some(old) = self.reassert_token.lock().unwrap().replace(rt.clone()) {
+                old.cancel();
+            }
+            tokio::spawn(dns_config::run_demotion_watch(rt));
+        }
     }
 
     /// Keep the forwarder pointed at system resolvers that actually answer.

@@ -109,6 +109,62 @@ fn merge_search(host: &[String], ours: &[SearchDomain]) -> Vec<String> {
     out
 }
 
+/// The second token of the first `nameserver` line, whatever family it names.
+///
+/// This is the ordering question, not the parsing one: the system resolver
+/// stops at the first answer, so whoever is listed first owns resolution.
+fn first_nameserver_token(contents: &str) -> Option<&str> {
+    contents
+        .lines()
+        .map(str::trim)
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            (f.next()? == "nameserver").then(|| f.next())?
+        })
+        .next()
+}
+
+/// How often to re-read the file we installed for the demotion below.
+const DEMOTION_TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Warn when something else has taken the first `nameserver` slot back.
+///
+/// There is deliberately no re-assert write: `resolvd` regenerates
+/// resolv.conf on *every* foreign write (EVFILT_VNODE in resolvd.c), replaying
+/// foreign lines but putting its frontend-learned nameserver first — so a
+/// repair loop would be two daemons rewriting one file forever with the
+/// ordering never settled. The file is only correct while `resolvd` has no
+/// nameserver to add, which the operator arranges with
+/// `rcctl disable resolvd`; our job is to tell them, once per episode, when
+/// that state has been lost. The fallback nameservers we captured still
+/// answer off-mesh names in either state.
+pub(crate) async fn run_demotion_watch(token: tokio_util::sync::CancellationToken) {
+    let ours = super::resolver_addr().to_string();
+    let mut demoted = false;
+    loop {
+        tokio::select! {
+            _ = token.cancelled() => return,
+            _ = tokio::time::sleep(DEMOTION_TICK) => {}
+        }
+        let Ok(contents) = tokio::fs::read_to_string(RESOLV_CONF).await else {
+            continue;
+        };
+        let first = first_nameserver_token(&contents);
+        let now_demoted = first != Some(ours.as_str());
+        if now_demoted && !demoted {
+            tracing::warn!(
+                first = ?first,
+                ours = %ours,
+                "the first nameserver in /etc/resolv.conf is no longer rayfish, so .ray \
+                 names will not resolve system-wide; on OpenBSD resolvd keeps putting \
+                 its own nameserver back on top of ours and cannot be outranked — \
+                 disable it (`rcctl disable resolvd`) for Magic DNS to work"
+            );
+        }
+        demoted = now_demoted;
+    }
+}
+
 pub(crate) struct OpenBsdResolvConf {
     captured_upstreams: Vec<IpAddr>,
     /// The host's own search domains, kept so a later join/leave re-merges
@@ -225,6 +281,17 @@ mod tests {
 
     fn strs(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn first_nameserver_token_reads_whatever_family_is_first() {
+        // The demotion watch asks "who is listed first", and our own address
+        // on OpenBSD is IPv6, which a v4-only reading would never see.
+        let contents = "nameserver 10.0.2.3 # resolvd: vio0\n# Managed by rayfish.\nnameserver 200::53\n";
+        assert_eq!(first_nameserver_token(contents), Some("10.0.2.3"));
+        let ours_first = "# Managed by rayfish.\nnameserver 200::53\nnameserver 10.0.2.3\n";
+        assert_eq!(first_nameserver_token(ours_first), Some("200::53"));
+        assert_eq!(first_nameserver_token("search milan.ray\n"), None);
     }
 
     #[test]

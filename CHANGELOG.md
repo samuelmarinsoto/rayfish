@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenBSD: the daemon warns when another program takes the first `nameserver`
+  slot in `/etc/resolv.conf` back from Magic DNS. `resolvd` rewrites the file
+  within seconds of any write and puts its own resolver first, and the system
+  resolver stops at the first answer it gets, so `.ray` names stop resolving
+  system-wide until it is disabled (`rcctl disable resolvd`).
 - Mesh SSH: a signal to `ssh host cmd` reaches the whole command the session
   started, and on OpenBSD, where the shell answers a fatal signal by exiting
   with `128 + signal`, the client still sees `killed by SIGTERM` (or whatever

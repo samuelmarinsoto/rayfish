@@ -548,6 +548,8 @@ use illumos::IllumosResolvConf;
 mod openbsd;
 #[cfg(target_os = "openbsd")]
 use openbsd::OpenBsdResolvConf;
+#[cfg(target_os = "openbsd")]
+pub(crate) use openbsd::run_demotion_watch;
 
 // ---------------------------------------------------------------------------
 // macOS: SCDynamicStore
