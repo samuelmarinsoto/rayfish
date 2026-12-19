@@ -256,3 +256,7 @@ iroh = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24
 iroh-base = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
 iroh-dns = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
 iroh-relay = { git = "https://github.com/rayfish/iroh", rev = "671b080b03f0658d35d6e24854477138c7439c01" }
+# Carried patch: rustix has not wired up ptsname for OpenBSD; the vendored
+# copy (vendor/pty-process, see its PATCH.md) calls OpenBSD libc's ptsname(3)
+# directly. Drop once upstream or rustix ships the fix.
+pty-process = { path = "vendor/pty-process" }
