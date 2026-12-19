@@ -266,6 +266,13 @@ pub async fn detect_and_configure(
         return Ok(Box::new(configurator));
     }
 
+    #[cfg(target_os = "openbsd")]
+    {
+        let configurator = OpenBsdResolvConf::new().await;
+        configurator.apply().await?;
+        return Ok(Box::new(configurator));
+    }
+
     #[allow(unreachable_code)]
     {
         anyhow::bail!("DNS configuration not supported on this platform");
@@ -537,6 +544,10 @@ use freebsd::FreeBsdLocalUnbound;
 mod illumos;
 #[cfg(target_os = "illumos")]
 use illumos::IllumosResolvConf;
+#[cfg(target_os = "openbsd")]
+mod openbsd;
+#[cfg(target_os = "openbsd")]
+use openbsd::OpenBsdResolvConf;
 
 // ---------------------------------------------------------------------------
 // macOS: SCDynamicStore
@@ -645,7 +656,7 @@ pub fn remove_dns_config() {
 }
 
 mod linux_backend;
-#[cfg(any(target_os = "linux", target_os = "illumos"))]
+#[cfg(any(target_os = "linux", target_os = "illumos", target_os = "openbsd"))]
 mod resolv_file;
 #[cfg(target_os = "linux")]
 pub(crate) use linux_backend::nm_quiet_remove;
