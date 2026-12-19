@@ -38,7 +38,11 @@ use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 // Windows uses bounded subprocesses for interface administration and native
 // IP Helper calls for routes. Linux configures its interface through netlink.
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd"
+))]
 use std::process::Command;
 #[cfg(not(target_os = "android"))]
 use std::sync::Arc;
@@ -866,6 +870,36 @@ pub async fn route_peer_range(tun_name: &str) -> Result<()> {
     Ok(())
 }
 
+/// On OpenBSD the interface goes in as a link gateway: `-link -iface tun0`.
+/// route(8) resolves an inet6 gateway with getaddrinfo(3), which has no
+/// notion of interface names, so `... -iface tun0` fails forever with "tun0:
+/// no address associated with name" — a hostname lookup, not an address race.
+/// `-link` switches parsing to AF_LINK, where the gateway is a bare
+/// if_nametoindex(3): the shape route(8)'s own EXAMPLES use for a directly
+/// reachable inet6 route. macOS and FreeBSD spell the gateway form
+/// `-interface ifname` and keep `-net`; OpenBSD takes neither, and like them
+/// it re-adds the range on every `up`. Output is captured so a failure names
+/// the actual route(8) complaint instead of a bare exit status.
+#[cfg(target_os = "openbsd")]
+pub async fn route_peer_range(tun_name: &str) -> Result<()> {
+    const NET: &str = "200::/7";
+    let route = |op: &str| {
+        Command::new("route")
+            .args([op, "-inet6", NET, "-link", "-iface", tun_name])
+            .output()
+    };
+    let _ = route("delete");
+    let out = route("add").context("run route add -inet6 200::/7")?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stderr = stderr.trim();
+    anyhow::ensure!(
+        out.status.success(),
+        "route add -inet6 200::/7 failed with {}: {stderr}",
+        out.status
+    );
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 pub async fn unroute_peer_range(tun_name: &str) -> Result<()> {
     windows_routes::remove(tun_name, WINDOWS_PEER_PREFIX, WINDOWS_PEER_PREFIX_LEN).await
@@ -997,7 +1031,11 @@ pub async fn set_link_down(tun_name: &str) -> Result<()> {
 
 #[cfg(not(embedded_tun))]
 async fn set_link_state(tun_name: &str, up: bool) -> Result<()> {
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd"
+    ))]
     {
         let state = if up { "up" } else { "down" };
         let status = Command::new("ifconfig")
