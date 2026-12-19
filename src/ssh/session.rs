@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::os::fd::AsFd;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use anyhow::{Context, Result};
 use bytes::Bytes;
@@ -65,9 +65,14 @@ pub(super) struct PtyReq {
 #[derive(Clone)]
 pub(super) struct ChildProc {
     pid: Arc<AtomicU32>,
+    /// The last signal this handle delivered to the child, or 0. OpenBSD's
+    /// pdksh answers a fatal signal by exiting `128 + signal`, so the exit
+    /// decode needs to know what we just sent; see [`Exit::from_pipe_status`].
+    delivered: Arc<AtomicI32>,
     /// A PTY child is a session leader, so its pid is also its process group
     /// and the signal goes to the whole foreground job, like a terminal's
-    /// ^C. A pipe child shares this daemon's group: signal the process alone.
+    /// ^C. A pipe child gets its own group at spawn (setpgid in
+    /// [`run_pipe_session`]) for the same reach, so both paths signal `-pid`.
     process_group: bool,
 }
 
@@ -75,6 +80,7 @@ impl ChildProc {
     pub(super) fn new(process_group: bool) -> Self {
         Self {
             pid: Arc::new(AtomicU32::new(0)),
+            delivered: Arc::new(AtomicI32::new(0)),
             process_group,
         }
     }
@@ -93,7 +99,9 @@ impl ChildProc {
         };
         // SAFETY: a plain kill(2); an already-exited pid fails with ESRCH.
         unsafe {
-            libc::kill(target, sig);
+            if libc::kill(target, sig) == 0 {
+                self.delivered.store(sig, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -123,6 +131,23 @@ impl Exit {
             (None, Some(signal)) => Self::Signal(signal_name(signal)),
             (None, None) => Self::Code(0),
         }
+    }
+
+    /// Decode a pipe session's exit given the last signal we delivered to it.
+    ///
+    /// On OpenBSD the shell is pdksh, which answers a fatal signal by exiting
+    /// normally with `128 + signal` instead of dying by signal (Linux shells
+    /// `exec` a single `-c` command, so the killed pid is the command itself
+    /// and the raw status already carries the signal). When we just sent
+    /// signal N and the child exits with code 128+N, that code is the shell
+    /// reporting death by signal, so report it as one, the way a stock sshd
+    /// does. Anything else is taken at face value.
+    #[cfg(target_os = "openbsd")]
+    pub(super) fn from_pipe_status(status: std::process::ExitStatus, delivered: i32) -> Self {
+        if delivered > 0 && status.code() == Some(128 + delivered) {
+            return Self::Signal(signal_name(delivered));
+        }
+        Self::from_status(status)
     }
 }
 
@@ -341,6 +366,17 @@ pub(super) async fn run_pipe_session(
             cmd.pre_exec(drop);
         }
     }
+    // SAFETY: puts the child in its own process group (pgid = pid) so signal
+    // requests reach the whole job and a grandchild outliving its shell dies
+    // with the session, the way a stock sshd tears sessions down.
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     let mut child = cmd.spawn().context("spawning command")?;
     child_proc
         .pid
@@ -373,7 +409,22 @@ pub(super) async fn run_pipe_session(
     let _ = out_task.await;
     let _ = err_task.await;
     stdin_task.abort();
-    Ok(Exit::from_status(status))
+    Ok(exit_from(status, &child_proc))
+}
+
+/// Report a pipe session's end. See [`Exit::from_pipe_status`] for why the
+/// delivered signal matters on OpenBSD.
+fn exit_from(status: std::process::ExitStatus, child_proc: &ChildProc) -> Exit {
+    #[cfg(target_os = "openbsd")]
+    {
+        let delivered = child_proc.delivered.load(Ordering::Relaxed);
+        Exit::from_pipe_status(status, delivered)
+    }
+    #[cfg(not(target_os = "openbsd"))]
+    {
+        let _ = child_proc;
+        Exit::from_status(status)
+    }
 }
 
 async fn copy_output<F, Fut, E>(reader: &mut (impl AsyncRead + Unpin), mut send: F)

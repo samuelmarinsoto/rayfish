@@ -4,6 +4,15 @@ All notable changes to Rayfish are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Mesh SSH: a signal to `ssh host cmd` reaches the whole command the session
+  started, and on OpenBSD, where the shell answers a fatal signal by exiting
+  with `128 + signal`, the client still sees `killed by SIGTERM` (or whatever
+  was sent) instead of an invented exit status.
+
 ## [0.5.23] - 2026-12-18
 
 ### Changed

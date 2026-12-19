@@ -557,7 +557,10 @@ impl SshHandler {
         let peer = self.user;
         let (resize_tx, resize_rx) = mpsc::unbounded_channel();
         state.resize_tx = Some(resize_tx);
-        let child = ChildProc::new(pty.is_some());
+        // Both session kinds get their own process group: a PTY child is a
+        // session leader already, and a pipe child is put in one at spawn, so
+        // a signal request reaches the whole job either way.
+        let child = ChildProc::new(true);
         state.child = Some(child.clone());
         let finished = state.finished.clone();
 
