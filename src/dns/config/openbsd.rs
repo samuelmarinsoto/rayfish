@@ -173,17 +173,33 @@ pub(crate) struct OpenBsdResolvConf {
     search: Mutex<Vec<String>>,
 }
 
+/// The upstreams and search domains to capture from the file as it stands.
+///
+/// A file we wrote earlier is not "the host's", but it is *self-describing*:
+/// our render lists the previously captured upstreams after ours precisely so
+/// the host keeps resolving without us, and a restart recaptures them from
+/// there instead of refusing the takeover with nothing left to forward to
+/// (`.ray` kept answering while every off-mesh name died, the way a
+/// reboot leaves this file in place). Our own address and the search line —
+/// which the join/leave merge re-derives — are excluded either way.
+fn capture_from(contents: &str) -> (Vec<IpAddr>, Vec<String>) {
+    if is_ours(contents) {
+        let upstreams = parse_nameservers(contents)
+            .into_iter()
+            .filter(|ip| *ip != resolver_addr())
+            .collect();
+        (upstreams, Vec::new())
+    } else {
+        (parse_nameservers(contents), parse_search(contents))
+    }
+}
+
 impl OpenBsdResolvConf {
     pub(crate) async fn new() -> Self {
         let contents = tokio::fs::read_to_string(RESOLV_CONF)
             .await
             .unwrap_or_default();
-        // A file we wrote earlier is not "the host's": ignore it.
-        let (nameservers, search) = if is_ours(&contents) {
-            (Vec::new(), Vec::new())
-        } else {
-            (parse_nameservers(&contents), parse_search(&contents))
-        };
+        let (nameservers, search) = capture_from(&contents);
         // Only servers that answer are worth betting the host's DNS on.
         let live = crate::dns::resolver::live_upstreams(&nameservers).await;
         Self {
@@ -292,6 +308,24 @@ mod tests {
         let ours_first = "# Managed by rayfish.\nnameserver 200::53\nnameserver 10.0.2.3\n";
         assert_eq!(first_nameserver_token(ours_first), Some("200::53"));
         assert_eq!(first_nameserver_token("search milan.ray\n"), None);
+    }
+
+    #[test]
+    fn capture_recovers_from_our_own_render() {
+        // A reboot leaves our file in place, and its fallback lines are the
+        // upstreams we captured when we took over: a restart must recapture
+        // them instead of refusing with nothing left to forward to.
+        let ours = "# Managed by rayfish.\nsearch milan.ray ray\nnameserver 200::53\nnameserver 10.0.2.3\n";
+        assert_eq!(
+            capture_from(ours),
+            (vec![ip("10.0.2.3")], Vec::<String>::new())
+        );
+        // A foreign file captures everything it names, including search.
+        let foreign = "nameserver 10.0.2.3 # resolvd: vio0\nsearch example.org\n";
+        assert_eq!(
+            capture_from(foreign),
+            (vec![ip("10.0.2.3")], strs(&["example.org"]))
+        );
     }
 
     #[test]

@@ -14,6 +14,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- OpenBSD: Magic DNS survives a daemon restart or reboot. The takeover used
+  to refuse at startup when it found its own file in `/etc/resolv.conf` —
+  `.ray` names kept resolving through the daemon while every public name
+  failed, with nothing left to forward to. The fallback servers named in our
+  own render are now recaptured instead of discarded.
 - OpenBSD: the daemon warns when another program takes the first `nameserver`
   slot in `/etc/resolv.conf` back from Magic DNS. `resolvd` rewrites the file
   within seconds of any write and puts its own resolver first, and the system
